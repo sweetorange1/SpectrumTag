@@ -23,6 +23,21 @@ bool RecordingSnapshot::contains(int64_t absolute) const {
     const auto page=(size_t)(index/recordingPageSize);
     return page<original.size()&&original[page]&&original[page]->valid[(size_t)(index%recordingPageSize)];
 }
+bool RecordingSnapshot::overlaps(double startSeconds,double endSeconds) const {
+    const auto begin=juce::jmax(first,(int64_t)std::floor(startSeconds*sampleRate))-origin;
+    const auto end=juce::jmin(last,(int64_t)std::ceil(endSeconds*sampleRate))-origin;
+    for(auto at=begin;at<end;){
+        const auto page=(size_t)(at/recordingPageSize);
+        const int offset=(int)(at%recordingPageSize);
+        const int count=(int)juce::jmin<int64_t>(recordingPageSize-offset,end-at);
+        if(page<original.size()&&original[page]&&original[page]->valid.any()){
+            if(count==recordingPageSize)return true;
+            for(int i=offset;i<offset+count;++i)if(original[page]->valid[i])return true;
+        }
+        at+=count;
+    }
+    return false;
+}
 const SpectrumFrame* RecordingSnapshot::frameAt(double seconds,bool processed) const {
     // The retained boundary tile can extend beyond a shortened standalone
     // timeline. Its old bins are not part of the current audio extent.
@@ -127,6 +142,37 @@ void RecordingEngine::setEdits(std::vector<PrintEdit> next){
         if(!editsQueued){editsQueued=true;commands.push_back([this]{applyDesiredEdits();});pending.fetch_add(1);}
     }
     notify();
+}
+bool RecordingEngine::cancelSubmittedPrint(const std::shared_ptr<const std::vector<PrintEdit>>& submitted,const RecordingDocument& before){
+    const auto current=snapshot();
+    if(!before.source||!before.edits||!current||current->sourceId!=before.source->sourceId)return false;
+    // A previously queued edit can precede this Print. In that case restore
+    // its request normally, as the earlier output might not be available yet.
+    const bool exact=before.source->edits.size()==before.edits->size()
+        &&std::equal(before.edits->begin(),before.edits->end(),before.source->edits.begin(),sameEdit);
+    if(!exact){
+        if(edits()!=submitted)return false;
+        setEdits(*before.edits);return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(commandsMutex);
+        if(edits()!=submitted)return false;
+        ++editRevision; // Interrupt FFT, Noise Fill and cache jobs.
+        std::atomic_store(&desiredEdits,before.edits);
+        requestedFft=before.source->fftSize;
+        commands.push_back([this,before]{
+            if(edits()!=before.edits||work.sourceId!=before.source->sourceId)return;
+            // Immutable audio pages and FFT tiles are already in this snapshot.
+            work=*before.source;
+            work.revision=++revision;
+            dirtyFirst=INT64_MAX;dirtyLast=INT64_MIN;changed=false;
+            auto restored=std::make_shared<const RecordingSnapshot>(work);
+            if(auto old=std::atomic_exchange(&published,restored))retired.push_back(std::move(old));
+            progress=1;stage=RenderStage::ready;
+        });
+        ++pending;
+    }
+    notify();return true;
 }
 void RecordingEngine::applyDesiredEdits(){
     std::shared_ptr<const std::vector<PrintEdit>> next;
@@ -604,7 +650,7 @@ juce::String RecordingEngine::save(){
     const size_t sourcePages=(size_t)((sourceLast-sourceOrigin+recordingPageSize-1)/recordingPageSize),prefix=(size_t)((sourceOrigin-snap->origin)/recordingPageSize);
     stream->writeInt64(sourceOrigin);stream->writeInt64(sourceFirst);stream->writeInt64(sourceLast);stream->writeInt((int)sourcePages);
     for(size_t p=0;p<sourcePages;++p){const auto& page=snap->original[prefix+p];stream->writeBool(page!=nullptr);if(page){for(int i=0;i<recordingPageSize;i+=8){unsigned bits=0;for(int j=0;j<8;++j)if(page->valid[(size_t)(i+j)]&&sourceOrigin+(int64_t)p*recordingPageSize+i+j<sourceLast)bits|=1u<<j;stream->writeByte((char)bits);}for(int c=0;c<snap->channels;++c)RenderCache::writeFloats(*stream,page->samples[(size_t)c].data(),recordingPageSize);}}
-    stream->writeInt((int)snap->edits.size());for(const auto& e:snap->edits){stream->writeString(e.id);stream->writeString(e.imagePath);stream->writeDouble(e.start);stream->writeDouble(e.duration);stream->writeFloat(e.low);stream->writeFloat(e.high);stream->writeFloat(e.ratio);stream->writeFloat(e.compensation);stream->writeInt(e.fftSize);stream->writeInt(e.rows);stream->writeInt(e.cols);stream->writeBool(e.invert);stream->writeFloat(e.speed);stream->writeFloat(e.amount);stream->writeFloat(e.displayTop);stream->writeFloat(e.imageAspect);stream->writeDouble(e.viewZoom);stream->writeInt(e.imageMode);stream->writeInt(e.scaleMode);stream->writeInt(e.fillVersion);stream->writeInt(e.imageStyle);stream->writeFloat(e.grayContrast);stream->writeFloat(e.grayBrightness);for(float v:*e.mask)stream->writeFloat(v);}
+    stream->writeInt((int)snap->edits.size());for(const auto& e:snap->edits){stream->writeString(e.id);stream->writeString(e.imagePath);stream->writeDouble(e.start);stream->writeDouble(e.duration);stream->writeFloat(e.low);stream->writeFloat(e.high);stream->writeFloat(e.ratio);stream->writeFloat(e.compensation);stream->writeInt(e.fftSize);stream->writeInt(e.rows);stream->writeInt(e.cols);stream->writeBool(e.invert);stream->writeFloat(e.speed);stream->writeFloat(e.amount);stream->writeFloat(e.displayTop);stream->writeFloat(e.imageAspect);stream->writeDouble(e.viewZoom);stream->writeInt(e.imageMode);stream->writeInt(e.scaleMode);stream->writeInt(e.fillVersion);stream->writeInt(e.imageStyle);stream->writeFloat(e.grayContrast);stream->writeFloat(e.grayBrightness);if(!RenderCache::writeFloats(*stream,e.mask->data(),e.mask->size())){error=4;return {};}}
     stream->flush();if(stream->getStatus().failed()){error=4;return {};}
     savedRevision=snap->revision;savedPath=path.getFullPathName();return savedPath;
 }
@@ -614,10 +660,31 @@ bool RecordingEngine::load(const juce::String& path){
     if(!std::isfinite(fresh.sampleRate)||fresh.sampleRate<8000||fresh.sampleRate>384000||fresh.channels<1||fresh.channels>2||pages<1||pages>(maxSamples/recordingPageSize+2)||fresh.last<=fresh.first||fresh.first<fresh.origin||fresh.last-fresh.origin>(int64_t)pages*recordingPageSize)return false;
     if(fresh.fftSize!=1024&&fresh.fftSize!=2048&&fresh.fftSize!=4096)return false;
     std::vector<std::shared_ptr<AudioPage>> incoming((size_t)pages);
-    for(auto& page:incoming){if(input->isExhausted())return false;if(input->readBool()){if(input->getTotalLength()-input->getPosition()<recordingPageSize/8+fresh.channels*recordingPageSize*4)return false;page=std::make_shared<AudioPage>();for(int i=0;i<recordingPageSize;i+=8){const auto bits=(unsigned char)input->readByte();for(int j=0;j<8;++j)page->valid[(size_t)(i+j)]=(bits&(1u<<j))!=0;}for(int c=0;c<fresh.channels;++c)if(!RenderCache::readFloats(*input,page->samples[(size_t)c].data(),recordingPageSize))return false;}}
+    std::array<unsigned char,recordingPageSize/8> validity;
+    for(auto& page:incoming){
+        if(input->isExhausted())return false;
+        if(!input->readBool())continue;
+        if(input->read(validity.data(),(int)validity.size())!=(int)validity.size())return false;
+        page=std::make_shared<AudioPage>();
+        if(std::all_of(validity.begin(),validity.end(),[](auto byte){return byte==0xff;}))
+            page->valid.set();
+        else for(size_t i=0;i<validity.size();++i)
+            for(int bit=0;bit<8;++bit)page->valid[i*8+bit]=(validity[i]&(1u<<bit))!=0;
+        for(int c=0;c<fresh.channels;++c)
+            if(!RenderCache::readFloats(*input,page->samples[(size_t)c].data(),recordingPageSize))return false;
+    }
     if(input->getTotalLength()-input->getPosition()<4)return false;
     const int edits=input->readInt();if(edits<0||edits>1024)return false;
-    for(int i=0;i<edits;++i){PrintEdit e;e.id=input->readString();e.imagePath=input->readString();e.start=input->readDouble();e.duration=input->readDouble();e.low=input->readFloat();e.high=input->readFloat();e.ratio=input->readFloat();if(format>=0x53505432)e.compensation=input->readFloat();e.fftSize=input->readInt();e.rows=input->readInt();e.cols=input->readInt();e.invert=input->readBool();if(format>=0x53505433){e.speed=input->readFloat();e.amount=input->readFloat();e.displayTop=input->readFloat();e.imageAspect=input->readFloat();e.viewZoom=input->readDouble();e.imageMode=input->readInt();e.scaleMode=input->readInt();if(!std::isfinite(e.speed)||e.speed<.1f||e.speed>4||!std::isfinite(e.amount)||e.amount<0||e.amount>1||!std::isfinite(e.displayTop)||e.displayTop<21||e.displayTop>48000||!std::isfinite(e.imageAspect)||e.imageAspect<=0||!std::isfinite(e.viewZoom)||e.viewZoom<=0||e.imageMode<0||e.imageMode>3||e.scaleMode<0||e.scaleMode>6)return false;}e.fillVersion=format>=0x53505435?input->readInt():0;if(format>=0x53505436){e.imageStyle=input->readInt();e.grayContrast=input->readFloat();e.grayBrightness=input->readFloat();if(e.imageStyle<0||e.imageStyle>1||!std::isfinite(e.grayContrast)||e.grayContrast<0||e.grayContrast>1||!std::isfinite(e.grayBrightness)||e.grayBrightness<0||e.grayBrightness>1)return false;}if(e.rows<1||e.rows>2049||e.cols<1||e.cols>4096||(int64_t)e.rows*e.cols*(format>=0x53505435?4:1)>input->getTotalLength()-input->getPosition())return false;auto mask=std::make_shared<std::vector<float>>((size_t)e.rows*e.cols);for(float& v:*mask){v=format>=0x53505435?input->readFloat():(unsigned char)input->readByte()/255.0f;if(!std::isfinite(v)||v<0||v>1)return false;}e.mask=mask;if(!e.valid())return false;
+    for(int i=0;i<edits;++i){PrintEdit e;e.id=input->readString();e.imagePath=input->readString();e.start=input->readDouble();e.duration=input->readDouble();e.low=input->readFloat();e.high=input->readFloat();e.ratio=input->readFloat();if(format>=0x53505432)e.compensation=input->readFloat();e.fftSize=input->readInt();e.rows=input->readInt();e.cols=input->readInt();e.invert=input->readBool();if(format>=0x53505433){e.speed=input->readFloat();e.amount=input->readFloat();e.displayTop=input->readFloat();e.imageAspect=input->readFloat();e.viewZoom=input->readDouble();e.imageMode=input->readInt();e.scaleMode=input->readInt();if(!std::isfinite(e.speed)||e.speed<.1f||e.speed>4||!std::isfinite(e.amount)||e.amount<0||e.amount>1||!std::isfinite(e.displayTop)||e.displayTop<21||e.displayTop>48000||!std::isfinite(e.imageAspect)||e.imageAspect<=0||!std::isfinite(e.viewZoom)||e.viewZoom<=0||e.imageMode<0||e.imageMode>3||e.scaleMode<0||e.scaleMode>6)return false;}e.fillVersion=format>=0x53505435?input->readInt():0;if(format>=0x53505436){e.imageStyle=input->readInt();e.grayContrast=input->readFloat();e.grayBrightness=input->readFloat();if(e.imageStyle<0||e.imageStyle>1||!std::isfinite(e.grayContrast)||e.grayContrast<0||e.grayContrast>1||!std::isfinite(e.grayBrightness)||e.grayBrightness<0||e.grayBrightness>1)return false;}if(e.rows<1||e.rows>2049||e.cols<1||e.cols>4096||(int64_t)e.rows*e.cols*(format>=0x53505435?4:1)>input->getTotalLength()-input->getPosition())return false;auto mask=std::make_shared<std::vector<float>>((size_t)e.rows*e.cols);
+        if(format>=0x53505435){
+            if(!RenderCache::readFloats(*input,mask->data(),mask->size())
+               ||std::any_of(mask->begin(),mask->end(),[](float v){return v<0||v>1;}))return false;
+        }else{
+            std::vector<unsigned char> legacy(mask->size());
+            if(input->read(legacy.data(),(int)legacy.size())!=(int)legacy.size())return false;
+            std::transform(legacy.begin(),legacy.end(),mask->begin(),[](unsigned char v){return v/255.f;});
+        }
+        e.mask=mask;if(!e.valid())return false;
         // Recorded view has always used a fixed 468-pixel logical plot. SPT4
         // changes timing metadata only; keep original audio, mask and duration.
         if(format<0x53505434)timing::migrateLegacy(e.scaleMode,468,e.speed,e.viewZoom);

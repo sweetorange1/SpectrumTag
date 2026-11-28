@@ -62,6 +62,7 @@ struct RecordingSnapshot {
     bool empty() const {return last<=first;}
     float sample(int channel,int64_t absolute,bool processed=true) const;
     bool contains(int64_t absolute) const;
+    bool overlaps(double startSeconds,double endSeconds) const;
     const SpectrumFrame* frameAt(double seconds,bool processed=true) const;
 };
 
@@ -110,6 +111,7 @@ public:
     std::shared_ptr<const std::vector<PrintEdit>> edits() const {return std::atomic_load(&desiredEdits);}
     RecordingDocument document() const {return {snapshot(),edits(),isEnabled()};}
     void setEdits(std::vector<PrintEdit>);
+    bool cancelSubmittedPrint(const std::shared_ptr<const std::vector<PrintEdit>>& submitted,const RecordingDocument& before);
     void restoreDocument(RecordingDocument);
     void clear() {restoreDocument({});}
     struct ClearResult {RecordingDocument before;std::atomic<bool> ready{false};};

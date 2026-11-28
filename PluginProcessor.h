@@ -141,7 +141,7 @@ public:
         return !(filePlayerMode&&source->sourceId.startsWith("generated:"));
     }
     void publishFileTransport(bool playing,double seconds){transportAdvancing=playing;auditionTransport.publishExternalPosition(seconds);}
-    void resetFileView(){undoChanges.clear();redoChanges.clear();auto s=getEditorState();s.selectedPrint={};s.placementId={};s.viewValid=false;s.viewFit=false;s.viewFollow=false;s.viewZoom=1;s.viewEnd=0;setEditorState(s);stateRevision.fetch_add(1);}
+    void resetFileView(){undoChanges.clear();redoChanges.clear();auto s=getEditorState();s.selectedPrint={};s.placementId={};s.standaloneCopyOrigin={};s.standaloneDraft.reset();s.retainHiddenParameters=false;s.viewValid=false;s.viewFit=false;s.viewFollow=false;s.viewZoom=1;s.viewEnd=0;setEditorState(s);stateRevision.fetch_add(1);}
     spectrumtag::AuditionTransport& audition() {return auditionTransport;}
     void auditionAt(double seconds) {
         if(filePlayerMode){if(onFileSeek)onFileSeek(seconds);return;}
@@ -163,7 +163,9 @@ public:
         float uiScale=1;
         double viewEnd=0, viewZoom=1;
         bool viewFollow=true, viewFit=false, viewValid=false;
-        juce::String selectedPrint, placementId;
+        juce::String selectedPrint, placementId, standaloneCopyOrigin;
+        bool retainHiddenParameters=false;
+        std::optional<spectrumtag::PrintEdit> standaloneDraft; // Uncommitted editor/undo state.
         float imgRectXNorm = 0.30f;
         float imgRectYNorm = 0.20f;
         float imgRectWNorm = 0.40f;
