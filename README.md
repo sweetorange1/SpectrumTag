@@ -24,7 +24,7 @@ SpectrumTag 将图片转换成黑白掩模，并通过处理音频的频率成�
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 当前源码版本 | **2.0.3**（2026-11-16），图像风格改为 Logo 模式 / 复杂图像模式并只显示当前模式可用的控件；含右键上下文操作、打印式透明预览与灰度衰减；安装包尚未重新构建 |
+| 当前源码版本 | **2.0.11**。原图和已打印图案支持实时预测预览，点击打印确认。 |
 | 最近交付 | **1.4.28 Stable**，Windows Setup 与 macOS Universal PKG，附中文文件名的安装说明和英文 TXT |
 | 贡献者指定 Stable | **1.4.28**（2026-11-09），新 Plan B 已完成并冻结；见 [Stable / Plan B 记录](docs/STABLE_1.4.28.md) |
 | Windows 安装包 | 实时 VST3、ARA 专用 VST3、独立程序；适用于 Windows 10/11 x64 |
@@ -45,9 +45,9 @@ SpectrumTag 将图片转换成黑白掩模，并通过处理音频的频率成�
 ### 主要功能
 
 - **图像转换**：自动阈值 Otsu、局部自适应、手动阈值和透明度剪影；支持黑白强度、反转及效果预览。
-- **可编辑 Print**：移动、右下角等比例缩放、修改参数、删除、撤销与重做。拖动时先显示预览，再后台计算；同位置重新 Print 不叠加加深，删除同时移除对应补偿噪声。
+- **可编辑 Print**：移动、右下角等比例缩放、修改参数、删除、撤销与重做。拖动时实时预览，点击打印才写入音频；同位置重新 Print 不叠加加深，删除同时移除对应补偿噪声。
 - **噪声补偿**：为静音或能量不足的频段合成目标频谱，补偿量可调，仅作用于 Print 范围。独立版空白打印需要提高 Noise Fill 才会生成声音。
-- **频谱视图**：默认 Mel (RX)、22.05 kHz（显示上限下拉框暂时隐藏，参数仍按 22.05 kHz 生效）；提供 Linear、Bark、Log、Extended Log 和 insight。共用时间尺度，insight 不改变显示上限；实际频率受采样率限制。
+- **频谱视图**：默认 Mel (RX)、20 kHz，可用显示上限菜单调整；提供 Linear、Bark、Log、Extended Log 和 insight。共用时间尺度，insight 不改变显示上限；实际频率受采样率限制。
 - **操作与外观**：8 种记忆配色、中英文界面和悬停说明、原图显示/隐藏、录音/加载范围全览。原图始终保持正确长宽比。
 - **恢复与缓存**：保存 Print 编辑及处理缓存；独立版可恢复上次会话。可用缓存能够避免重复渲染，缓存缺失或内容变化时会重新分析；无法恢复的媒体静默留空。
 
@@ -65,17 +65,15 @@ Print 可以超出原始文件的开始或结尾，导出时长会相应延长�
 | --- | --- |
 | 鼠标滚轮 | 左右平移频谱 |
 | Ctrl / Shift + 滚轮 | 调整横向视图缩放；选中 Print 时只改变视图，不重新渲染 |
-| 选中 Print 后拖动 Speed 拉杆 | 改变打印时长，完成操作后重新渲染 |
+| 选中 Print 后拖动 Speed 拉杆 | 预览新时长，点击打印后应用 |
 | 单击已打印图形 | 选中并恢复其参数和正常显示比例，不移动播放指针 |
 | 拖动已选 Print / 右下角 | 移动位置 / 等比例缩放 |
 | 双击原图 | 选择新图片 |
 | 右侧「图像风格」 | Logo 模式：按阈值把图片取成实心形状；复杂图像模式：按每个像素的明暗连续衰减，效果像黑白照片。拖入彩色图片自动选复杂图像模式，并按这张图的亮度分布重新拟合对比 / 亮度（默认偏重、纯黑必扣净）。切换模式后只显示当前模式可调的控件 |
-| 频谱右键 | 状态1（未打印）时打印；状态3（聚焦）时退回图片模式；没有聚焦对象时聚焦离点击处最近的已打印图形 |
+| 频谱右键 | 显示或隐藏原图。在空白处调出原图会居中放置。 |
 | 频谱右上角全览图标 | 适应已录制/加载的范围 |
 | Delete | 删除选中的 Print |
-| Ctrl + 拖动图片 | 原对象留在原位打印，拖走同样的副本 |
-| Ctrl+C / Ctrl+V | 记录当前对象 / 在播放位置新建副本；正被聚焦的对象会保留为打印并自动取消聚焦 |
-| 「删除」右侧的复制按钮 | 等同 Ctrl+C，记录后按钮变为「粘贴」，再按等同 Ctrl+V |
+| 拖动调出的原图 | 在新位置放置副本，点击打印后保留两个图案 |
 | Ctrl+Z / Ctrl+Shift+Z | 撤销 / 重做 |
 | Shift 拖动参数 / Alt+左键 | 微调 / 恢复默认值 |
 
@@ -117,7 +115,7 @@ SpectrumTag converts an image to a monochrome mask and processes audio frequenci
 
 | Item | Status |
 | --- | --- |
-| Current source version | **2.0.3** (2026-11-16), image styles renamed to Logo mode / Complex image with only the active mode's controls shown; includes the right-click context actions, print-like transparent preview and grayscale attenuation; installers not rebuilt yet |
+| Current source version | **2.0.11**. Preview edits on the source image or a printed pattern, then click Print to commit. |
 | Latest delivery | **1.4.28 Stable**, Windows Setup and macOS Universal PKG with Chinese/English TXT installation guides |
 | Contributor-designated Stable | **1.4.28** (2026-11-09); the new Plan B snapshot is complete and frozen. See the [Stable / Plan B record](docs/STABLE_1.4.28.md). |
 | Windows installer | Realtime VST3, dedicated ARA VST3 and standalone; Windows 10/11 x64 |
@@ -138,9 +136,9 @@ Realtime internal audition does not move the DAW cursor. When following the host
 ### Features
 
 - **Image conversion:** Otsu, adaptive, manual threshold and alpha silhouette, with amount, invert and processing previews.
-- **Editable Prints:** move, resize proportionally from the corner, change parameters, delete, undo and redo. Edits show a preview before background rendering; printing again at the same position replaces the prior operation, and deletion removes its Noise Fill too.
+- **Editable Prints:** move, resize proportionally from the corner, change parameters, delete, undo and redo. Edits preview during a gesture and commit when you click Print; printing again at the same position replaces the prior operation, and deletion removes its Noise Fill too.
 - **Noise Fill:** adjustable target-spectrum synthesis for silent or weak frequency content, confined to the Print area. Source-free standalone Prints need nonzero Noise Fill to produce sound.
-- **Spectrum display:** Mel (RX) and 22.05 kHz by default (the Range dropdown is temporarily hidden; the parameter still applies); Linear, Bark, Log, Extended Log and insight are available. All share a time scale; insight leaves Range unchanged, and the source sample rate limits usable frequencies.
+- **Spectrum display:** Mel (RX) and 20 kHz by default, with an adjustable display range; Linear, Bark, Log, Extended Log and insight are available. All share a time scale; insight leaves Range unchanged, and the source sample rate limits usable frequencies.
 - **Interface:** eight remembered palettes, Chinese/English controls and tooltips, source-image visibility and recorded/loaded-range overview. The original image retains its aspect ratio.
 - **Persistence:** saved edits and content-checked render caches, plus standalone session restoration. Missing or changed caches require analysis; unavailable media restores to a blank workspace without a missing-file prompt.
 
@@ -158,17 +156,15 @@ Prints may extend before or after the source. Export duration expands accordingl
 | --- | --- |
 | Mouse wheel | Pan horizontally |
 | Ctrl / Shift + wheel | Change horizontal view zoom; selected Prints do not re-render |
-| Drag Speed with a Print selected | Change Print duration and render after the edit |
+| Drag Speed with a Print selected | Preview the new duration. Click Print to apply. |
 | Click a printed shape | Select it and recall its parameters and normal display proportions without seeking |
 | Drag a selected Print / its lower-right corner | Move / resize proportionally |
 | Double-click the original image | Choose another image |
 | Image style (right panel) | Logo mode: threshold the artwork into a solid shape; Complex image: continuous per-pixel attenuation like a black-and-white photo. Colour images switch to Complex image automatically and re-fit contrast / brightness from that image's tonal range (biased darker, pure black always fully cut). Only the controls for the active mode are shown |
-| Right-click the spectrum | Print in state 1 (unprinted); return to image mode in state 3 (focused); with nothing focused, focus the printed shape nearest the click |
+| Right-click the spectrum | Show or hide the source image. Showing it over empty space centres it in the view. |
 | Top-right overview icon | Fit the recorded/loaded range |
 | Delete | Remove the selected Print |
-| Ctrl-drag the image | Leave a Print in place and drag a copy |
-| Ctrl+C / Ctrl+V | Copy the current object / create a copy at the playhead; a focused object stays printed and unfocuses |
-| Copy button right of Delete | Same as Ctrl+C; it turns into Paste, which then acts as Ctrl+V |
+| Drag the recalled source image | Position a copy and click Print to keep both patterns. |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Shift-drag a parameter / Alt-click | Fine adjustment / reset to default |
 
